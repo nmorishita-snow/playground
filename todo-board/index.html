@@ -553,7 +553,7 @@ function parseMd(text, T) {
       if (v === '1週間以上先' || v === '来週以降') t.later = true; else if (v !== '未定') t.due = mdDate(v, T);
       return sp;
     });
-    body = body.replace(/(^|\s)#確認待ち(?=\s|$)/g, (_, sp) => { if (t.status === 'open') t.status = 'waiting'; return sp; });
+    body = body.replace(/(^|\s)[#\/]確認待ち(?=\s|$)/g, (_, sp) => { if (t.status === 'open') t.status = 'waiting'; return sp; });
     t.title = body.replace(/\s+/g, ' ').trim().slice(0, 300);
     if (t.due) t.later = false;
     if (!t.title) { last = null; continue; }
@@ -570,7 +570,7 @@ function toMd() {
   for (const [p, list] of groups) {
     lines.push('# ' + (p || '案件なし'));
     for (const t of list) {
-      lines.push((t.status === 'done' ? '- [x] ' : '- [ ] ') + t.title + (t.due ? ' @' + t.due.replace(/-/g, '') : t.later ? ' @来週以降' : '') + (t.status === 'waiting' ? ' #確認待ち' : ''));
+      lines.push((t.status === 'done' ? '- [x] ' : '- [ ] ') + t.title + (t.due ? ' @' + t.due.replace(/-/g, '') : t.later ? ' @来週以降' : '') + (t.status === 'waiting' ? ' /確認待ち' : ''));
       if (t.note) t.note.split('\n').forEach(n => { if (n.trim()) lines.push('  ' + n.trim()); });
     }
     lines.push('');
@@ -745,7 +745,7 @@ function localDb() {
 }
 
 /* ---------- フォルダ保存：読み書きの形 ---------- */
-/* todo.md: 「# 案件名 #色」「- [ ] タスク @期限 #確認待ち #今日」、タスクの下の行はそのタスクのメモ
+/* todo.md: 「# 案件名 #色」「- [ ] タスク @期限 /確認待ち /今日」、タスクの下の行はそのタスクのメモ
    done.md: 「## 月曜の日付 の週」「- [x] タスク (案件) 月/日」 */
 const FILES = { todo: 'todo.md', memo: 'memo.md', done: 'done.md' };
 const newId = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 10);
@@ -768,7 +768,7 @@ function parseTodoFile(text, T) {
     const m = raw.match(/^(?:[-*+]\s+|-(?![-\s]))(?:\[( |x|X)\]\s*)?(.+)$/);
     if (m) {
       let today = false;
-      const body = m[2].replace(/(^|\s)#今日(?=\s|$)/g, (_, sp) => { today = true; return sp; });
+      const body = m[2].replace(/(^|\s)[#\/]今日(?=\s|$)/g, (_, sp) => { today = true; return sp; });
       const t = parseMd('- ' + body, T)[0];
       if (t) {
         const done = !!m[1] && m[1] !== ' ';
@@ -839,7 +839,7 @@ function serializeFiles(docs, order, lead) {
     if (p) todo.push('# ' + p + (colors.has(p) ? ' #' + colors.get(p) : ''));
     todo.push(...ld);
     for (const t of list) {
-      todo.push('- [ ] ' + one(t.title) + (t.due ? ' @' + t.due.replace(/-/g, '') : t.later ? ' @来週以降' : '') + (t.status === 'waiting' ? ' #確認待ち' : '') + (t.todayOn && t.status === 'open' ? ' #今日' : ''), ...notes(t));
+      todo.push('- [ ] ' + one(t.title) + (t.due ? ' @' + t.due.replace(/-/g, '') : t.later ? ' @来週以降' : '') + (t.status === 'waiting' ? ' /確認待ち' : '') + (t.todayOn && t.status === 'open' ? ' /今日' : ''), ...notes(t));
     }
     todo.push('');
   }
