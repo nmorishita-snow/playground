@@ -97,6 +97,8 @@ nav.tabs { display: flex; gap: 4px; border-bottom: 2px solid var(--ink); }
 nav.tabs a { text-decoration: none; color: var(--muted); padding: 6px 14px; font-weight: 700; border-radius: 4px 4px 0 0; }
 nav.tabs a[aria-current="page"] { background: var(--ink); color: var(--paper); }
 nav.tabs a .c { font-weight: 500; font-size: 12px; margin-left: 4px; }
+#theme { align-self: center; width: 32px; height: 32px; padding: 0; border: 1px solid var(--line); border-radius: 50%; background: var(--card); color: var(--ink); font-size: 16px; line-height: 1; cursor: pointer; }
+#theme:hover { border-color: var(--ink); }
 
 #view { display: flex; flex-direction: column; gap: 16px; }
 .sec { display: flex; flex-direction: column; gap: 8px; }
@@ -192,6 +194,7 @@ nav.tabs a .c { font-weight: 500; font-size: 12px; margin-left: 4px; }
     <span class="date" id="date"></span>
     <h1 id="headline">タスク整理ボード</h1>
     <div class="pills" id="pills"></div>
+    <button type="button" id="theme"></button>
   </header>
 
   <div id="status" role="status"></div>
@@ -383,6 +386,7 @@ $('toast-undo').addEventListener('click', () => { if (toastUndo) toastUndo(); to
 
 /* ---------- 共通部品 ---------- */
 function dropZone(el, fn) {
+  el.addEventListener('dragenter', e => { e.preventDefault(); });
   el.addEventListener('dragover', e => { e.preventDefault(); el.classList.add('dragover'); });
   el.addEventListener('dragleave', e => { if (!el.contains(e.relatedTarget)) el.classList.remove('dragover'); });
   el.addEventListener('drop', e => {
@@ -416,7 +420,18 @@ function renderTop(T, W) {
     cand ? h('div', { class: 'note' }, `メモにタスク候補が ${cand} 件あります。`, h('a', { href: '#memo' }, 'メモを開く')) : null).childNodes);
   $('tabs').replaceChildren(...Object.keys(VIEWS).map(k =>
     h('a', { href: '#' + k, 'aria-current': k === curView() ? 'page' : null }, VIEWS[k], k === 'board' ? h('span', { class: 'c' }, act.length) : null)));
+  const dark = isDark(), tb = $('theme'), label = dark ? 'ライトモードにする' : 'ダークモードにする';
+  tb.textContent = dark ? '☀' : '☾'; tb.title = label; tb.setAttribute('aria-label', label);
 }
+/* 明るさ：選んだものをブラウザに覚える。選んでいなければ PC の設定に合わせる */
+const isDark = () => { const t = document.documentElement.dataset.theme; return t ? t === 'dark' : matchMedia('(prefers-color-scheme: dark)').matches; };
+function setTheme(t) {
+  document.documentElement.dataset.theme = t;
+  try { localStorage.setItem('todo-board-theme', t); } catch (e) {}
+  render(true);
+}
+$('theme').addEventListener('click', () => setTheme(isDark() ? 'light' : 'dark'));
+try { const t = localStorage.getItem('todo-board-theme'); if (t === 'light' || t === 'dark') document.documentElement.dataset.theme = t; } catch (e) {}
 
 /* ---------- 描画：ボード ---------- */
 function card(t, T, W, col) {
@@ -548,12 +563,13 @@ function parseMd(text, T) {
     let body = m[4].trim();
     if (!body) continue;
     if (!m[2] || indent >= 2) { if (last) { last.note = (last.note ? last.note + '\n' : '') + body.slice(0, 500); last.src.push(idx); } continue; }
-    const t = { title: '', project, due: null, later: false, note: '', status: m[3] && m[3] !== ' ' ? 'done' : 'open', src: [idx] };
+    const t = { title: '', project, due: null, later: false, today: false, note: '', status: m[3] && m[3] !== ' ' ? 'done' : 'open', src: [idx] };
     body = body.replace(/(^|\s)(?:@|期限[:：]\s*)(\d{4}[-\/]\d{1,2}[-\/]\d{1,2}|\d{8}|\d{1,2}\/\d{1,2}|\d{4}|\d{1,2}|今日|明日|未定|1週間以上先|来週以降)(?=\s|$)/g, (_, sp, v) => {
       if (v === '1週間以上先' || v === '来週以降') t.later = true; else if (v !== '未定') t.due = mdDate(v, T);
       return sp;
     });
     body = body.replace(/(^|\s)[#\/]確認待ち(?=\s|$)/g, (_, sp) => { if (t.status === 'open') t.status = 'waiting'; return sp; });
+    body = body.replace(/(^|\s)[#\/]今日(?=\s|$)/g, (_, sp) => { t.today = true; return sp; });
     t.title = body.replace(/\s+/g, ' ').trim().slice(0, 300);
     if (t.due) t.later = false;
     if (!t.title) { last = null; continue; }
@@ -570,7 +586,7 @@ function toMd() {
   for (const [p, list] of groups) {
     lines.push('# ' + (p || '案件なし'));
     for (const t of list) {
-      lines.push((t.status === 'done' ? '- [x] ' : '- [ ] ') + t.title + (t.due ? ' @' + t.due.replace(/-/g, '') : t.later ? ' @来週以降' : '') + (t.status === 'waiting' ? ' /確認待ち' : ''));
+      lines.push((t.status === 'done' ? '- [x] ' : '- [ ] ') + t.title + (t.due ? ' @' + t.due.replace(/-/g, '') : t.later ? ' @来週以降' : '') + (t.status === 'waiting' ? ' /確認待ち' : '') + (t.todayOn && t.status === 'open' ? ' /今日' : ''));
       if (t.note) t.note.split('\n').forEach(n => { if (n.trim()) lines.push('  ' + n.trim()); });
     }
     lines.push('');
@@ -579,22 +595,27 @@ function toMd() {
 }
 /* メモは入力が止まってから1回だけ保存する */
 let memoDirty = false, memoTimer = 0;
+function flushMemo() {
+  clearTimeout(memoTimer);
+  if (!memoDirty || !db) return;
+  const text = ui.mdText || '';
+  write('memo/main', () => db.doc('memo/main').set({ text })).then(() => { if ((ui.mdText || '') === text) memoDirty = false; });
+}
 function memoChanged() {
   memoDirty = true;
   clearTimeout(memoTimer);
-  memoTimer = setTimeout(() => {
-    const text = ui.mdText || '';
-    write('memo/main', () => db.doc('memo/main').set({ text })).then(() => { if ((ui.mdText || '') === text) memoDirty = false; });
-  }, 1200);
+  memoTimer = setTimeout(flushMemo, 1200);
 }
+addEventListener('visibilitychange', () => { if (document.hidden) flushMemo(); });
+addEventListener('pagehide', flushMemo);
 /* メモの行をタスクにし、その行をメモから消す。everything のときはメモを空にする */
 function importMd(items, everything) {
   if (!db || !items.length) return;
   const act = active();
   let rank = act.length ? act[act.length - 1].rank + 1 : 0;
   for (const it of items) {
-    const ref = db.collection('tasks').doc(), { src, ...fields } = it;
-    const body = { ...fields, rank: rank++, todayOn: null, labels: [], color: '', createdAt: Date.now(), doneAt: it.status === 'done' ? Date.now() : 0 };
+    const ref = db.collection('tasks').doc(), { src, today, ...fields } = it;
+    const body = { ...fields, rank: rank++, todayOn: today && it.status === 'open' ? todayStr() : null, labels: [], color: '', createdAt: Date.now(), doneAt: it.status === 'done' ? Date.now() : 0 };
     write(ref.id, () => ref.set(body));
   }
   const drop = new Set(items.flatMap(it => it.src));
@@ -615,6 +636,7 @@ function viewMemo(T) {
       h('div', { class: 'body' }, h('span', { class: 'title' }, it.title),
         h('div', { class: 'meta' }, projTag(it.project),
           it.status === 'done' ? h('span', { class: 'due soon' }, '完了済み') : it.status === 'waiting' ? h('span', { class: 'due' }, '確認待ち') : null,
+          it.today && it.status === 'open' ? h('span', { class: 'due today' }, '今日') : null,
           it.due ? h('span', { class: 'due soon' }, mdw(it.due)) : it.later ? h('span', {}, '来週以降') : null,
           it.note ? h('span', {}, 'メモあり') : null)),
       h('div', { class: 'acts' }, h('button', { type: 'button', class: 'btn small primary', disabled: !db, onclick: () => importMd([it], false) }, 'タスクにする')))))
@@ -694,8 +716,22 @@ function renderDetail(T, W) {
 })();
 addEventListener('keydown', e => { if (e.key === 'Escape' && ui.open && !/INPUT|TEXTAREA/.test(e.target.tagName)) { ui.open = ''; render(true); } });
 
+/* ボタンを押している間は描き直さない（押した瞬間に入力欄の保存が走っても、クリックが空振りしないように） */
+let pressing = false, dragging = false;
+const settle = () => setTimeout(() => { if (dirty) render(); }, 0);
+addEventListener('pointerdown', () => { pressing = true; }, true);
+for (const n of ['pointerup', 'pointercancel', 'blur']) addEventListener(n, () => { pressing = false; settle(); }, true);
+addEventListener('dragstart', () => { dragging = true; }, true);
+addEventListener('dragend', () => {
+  dragging = pressing = false;
+  /* 詳細の入力欄にフォーカスが残っていると描き直しが止まるので、外してから反映する */
+  const a = document.activeElement;
+  if (a && /INPUT|TEXTAREA/.test(a.tagName) && $('detail').contains(a)) a.blur();
+  settle();
+}, true);
 function render(force) {
   const view = $('view'), a = document.activeElement;
+  if (!force && (pressing || dragging)) { dirty = true; return; }
   if (!force && a && (view.contains(a) || $('detail').contains(a)) && /INPUT|TEXTAREA/.test(a.tagName)) { dirty = true; return; }
   dirty = false;
   const T = todayStr(), W = week(T); lastDay = T;
@@ -767,12 +803,10 @@ function parseTodoFile(text, T) {
     }
     const m = raw.match(/^(?:[-*+]\s+|-(?![-\s]))(?:\[( |x|X)\]\s*)?(.+)$/);
     if (m) {
-      let today = false;
-      const body = m[2].replace(/(^|\s)[#\/]今日(?=\s|$)/g, (_, sp) => { today = true; return sp; });
-      const t = parseMd('- ' + body, T)[0];
+      const t = parseMd('- ' + m[2], T)[0];
       if (t) {
         const done = !!m[1] && m[1] !== ' ';
-        cur = { title: t.title, project, due: t.due, later: t.later, status: done ? 'done' : t.status, todayOn: today && !done && t.status === 'open' ? T : null, note: '' };
+        cur = { title: t.title, project, due: t.due, later: t.later, status: done ? 'done' : t.status, todayOn: t.today && !done && t.status === 'open' ? T : null, note: '' };
         items.push(cur); see(project);
         continue;
       }
@@ -784,17 +818,31 @@ function parseTodoFile(text, T) {
   for (const [p, l] of lead) { while (l.length && !l[l.length - 1]) l.pop(); if (!l.length) lead.delete(p); }
   return { items, colors, order, lead };
 }
+/* 「タスク (案件) 月/日」を分ける。案件のかっこは、末尾から対応する開きかっこまで */
+function splitDone(s) {
+  let md = null, project = '';
+  const d = s.match(/\s+(\d{1,2})\/(\d{1,2})\s*$/);
+  if (d) { md = [+d[1], +d[2]]; s = s.slice(0, d.index); }
+  s = s.trimEnd();
+  if (s.endsWith(')')) {
+    let depth = 0, i = s.length - 1;
+    for (; i >= 0; i--) { if (s[i] === ')') depth++; else if (s[i] === '(' && --depth === 0) break; }
+    if (i > 0 && /\s/.test(s[i - 1])) { project = s.slice(i + 1, -1).trim(); s = s.slice(0, i).trimEnd(); }
+  }
+  return { title: s, project, md };
+}
 function parseDoneFile(text, T) {
   const items = [];
   let mon = monOf(T), cur = null;
   for (const raw of (text || '').split(/\r?\n/)) {
     const hd = raw.match(/^#{1,6}\s+(\d{4}-\d{2}-\d{2})?/);
     if (hd) { if (hd[1] && mdDate(hd[1], T)) mon = monOf(hd[1]); cur = null; continue; }
-    const m = raw.match(/^[-*+]\s+(?:\[[ xX]\]\s*)?(.+?)(?:\s+\(([^()]+)\))?(?:\s+(\d{1,2})\/(\d{1,2}))?\s*$/);
-    if (m) {
+    const m = raw.match(/^[-*+]\s+(?:\[[ xX]\]\s*)?(.+)$/);
+    const sp = m && splitDone(m[1]);
+    if (sp && sp.title) {
       let day = mon;
-      if (m[3]) for (let i = 0; i < 7; i++) { const d = parse(addDays(mon, i)); if (d.getMonth() + 1 === +m[3] && d.getDate() === +m[4]) day = addDays(mon, i); }
-      cur = { title: m[1].slice(0, 300), project: (m[2] || '').slice(0, 60), day, note: '' };
+      if (sp.md) for (let i = 0; i < 7; i++) { const d = parse(addDays(mon, i)); if (d.getMonth() + 1 === sp.md[0] && d.getDate() === sp.md[1]) day = addDays(mon, i); }
+      cur = { title: sp.title.slice(0, 300), project: sp.project.slice(0, 60), day, note: '' };
       items.push(cur);
       continue;
     }
@@ -851,7 +899,7 @@ function serializeFiles(docs, order, lead) {
   const done = [];
   for (const m of [...weeks.keys()].sort().reverse()) {
     done.push('## ' + m + ' の週');
-    for (const [t, d] of weeks.get(m)) done.push('- [x] ' + one(t.title) + (t.project ? ' (' + t.project + ')' : '') + ' ' + (d.getMonth() + 1) + '/' + d.getDate(), ...notes(t));
+    for (const [t, d] of weeks.get(m)) done.push('- [x] ' + one(t.title) + (t.project ? ' (' + t.project + ')' : /\)$/.test(one(t.title)) ? ' ()' : '') + ' ' + (d.getMonth() + 1) + '/' + d.getDate(), ...notes(t));
     done.push('');
   }
   const memo = (docs['memo/main'] || {}).text;
