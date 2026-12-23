@@ -127,6 +127,10 @@ nav.tabs a .c { font-weight: 500; font-size: 12px; margin-left: 4px; }
 .col.c-today { flex: 1.5 1 0; background: var(--card); border: 2px solid var(--accent); }
 .col.c-inbox { border-style: dashed; }
 .col.dragover { outline: 2px dashed var(--accent); outline-offset: 1px; }
+/* 表示する列を選ぶボタンの並び */
+.colbar { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+.colbar .btn .c { margin-left: 6px; font-weight: 500; opacity: .8; }
+.colbar .btn.dragover { outline: 2px dashed var(--accent); outline-offset: 2px; }
 .colh { font-size: 15px; font-weight: 700; display: flex; align-items: baseline; gap: 6px; }
 .col.c-today .colh { font-family: var(--display); font-size: 20px; }
 .colh .sub { font-size: 12px; font-weight: 500; color: var(--muted); }
@@ -279,6 +283,16 @@ const PCN = { red: '赤', orange: '橙', yellow: '黄', green: '緑', teal: '青
 let pcolors = new Map(), pcLoaded = false;
 let dirty = false, lastDay = todayStr();
 const VIEWS = { board: 'TODO', memo: 'メモ', done: '完了', prefs: '設定' };
+/* ボードで隠している列。この端末のブラウザに覚えておく */
+const hiddenCols = new Set();
+try { const v = JSON.parse(localStorage.getItem('todo-board-hidden-cols') || '[]'); if (Array.isArray(v)) v.forEach(k => hiddenCols.add(String(k))); } catch (e) {}
+function toggleCol(key, keys) {
+  if (hiddenCols.has(key)) hiddenCols.delete(key);
+  else if (keys.filter(k => !hiddenCols.has(k)).length > 1) hiddenCols.add(key);
+  else { toast('列は 1 つ以上表示しておいてください', null); return; }
+  try { localStorage.setItem('todo-board-hidden-cols', JSON.stringify([...hiddenCols])); } catch (e) {}
+  render(true);
+}
 const curView = () => { const v = location.hash.slice(1); return VIEWS[v] ? v : v === 'markdown' ? 'memo' : 'board'; };
 
 function norm(id, d) {
@@ -358,25 +372,41 @@ function setPc(name, color) {
   if (!db || !pcLoaded) { $('status').textContent = '設定を読み込んでいます。少し待ってからもう一度操作してください。'; return; }
   pcolors.set(name, color); savePc();
 }
+/* 入力された案件名を整える。todo.md の見出しと同じ読み方で、末尾の「#blue」は色として外し、「案件なし」は案件なしにする */
+function projName(raw) {
+  let name = String(raw || '').replace(/\s+/g, ' ').trim();
+  const c = name.match(PCRE);
+  if (c) name = name.slice(0, c.index).trim();
+  if (name === '案件なし') name = '';
+  return { name: name.slice(0, 60), color: c && name ? c[1] : '' };
+}
 /* 案件名を変える。その案件のタスク（完了済みも）と色を、新しい名前に付け替える */
 function renameProj(from, raw, sure) {
-  const to = raw.replace(/\s+/g, ' ').trim().slice(0, 60);
+  const to = projName(raw).name;
+  if (raw.trim() === '案件なし') { $('status').textContent = '「案件なし」という名前は使えません。'; return false; }
   if (!to || to === from) return false;
-  if (to === '案件なし') { $('status').textContent = '「案件なし」という名前は使えません。'; return false; }
   if (!db || !pcLoaded) { $('status').textContent = '設定を読み込んでいます。少し待ってからもう一度操作してください。'; return false; }
   const list = all().filter(t => t.project === from), merged = projects().includes(to) || all().some(t => t.project === to);
   /* 同じ名前の案件がすでにあるときは、まとめてよいか先に確かめる */
   if (merged && !sure) {
-    return ask(`「${to}」という案件はすでにあります。「${from}」のタスク ${list.length}件を「${to}」にまとめますか？`, 'まとめると、あとから元の2つには分けられません。', 'まとめる')
+    return ask(`「${to}」という案件はすでにあります。「${from}」のタスク ${list.length}件を「${to}」にまとめますか？`, 'まとめた直後だけ、下に出る通知の「元に戻す」で取り消せます。通知が消えたあとは、元の2つには分けられません。', 'まとめる')
       .then(ok => ok && renameProj(from, raw, true));
   }
-  if (db.renameProject) db.renameProject(from, to);
+  const hadFrom = pcolors.has(from), hadTo = pcolors.has(to), colFrom = pcolors.get(from), colTo = pcolors.get(to);
+  const back = db.renameProject ? db.renameProject(from, to) : null;
   for (const t of list) upd(t.id, { project: to });
   /* まとめるときは、まとめ先の色を残す */
   if (pcolors.has(from)) { if (!merged && !pcolors.has(to)) pcolors.set(to, pcolors.get(from)); pcolors.delete(from); }
   else if (!merged && !pcolors.has(to)) pcolors.set(to, pcOf(from));
   savePc();
-  toast(merged ? `「${from}」を「${to}」にまとめました（${list.length}件）` : `案件名を「${from}」から「${to}」に変えました（${list.length}件）`, null);
+  /* 元に戻す：動かしたタスクだけを元の案件へ戻し、2つの案件の色も元どおりにする */
+  toast(merged ? `「${from}」を「${to}」にまとめました（${list.length}件）` : `案件名を「${from}」から「${to}」に変えました（${list.length}件）`, () => {
+    if (back) back();
+    for (const t of list) { const now = tasks.get(t.id); if (now && now.project === to) upd(t.id, { project: from }); }
+    if (hadFrom) pcolors.set(from, colFrom); else pcolors.delete(from);
+    if (hadTo) pcolors.set(to, colTo); else pcolors.delete(to);
+    savePc();
+  });
   return true;
 }
 function placeAt(id, idx) {
@@ -509,8 +539,14 @@ function viewBoard(T, W) {
   for (const t of active()) by.get(colOf(t, T, W)).push(t);
   const mon = monOf(T);
   by.set('done', all().filter(t => t.status === 'done' && doneDay(t) >= mon).sort((a, b) => b.doneAt - a.doneAt));
+  const keys = cols.map(c => c.key);
   return [
-    h('div', { class: 'board' }, cols.map(c => {
+    /* 表示する列を選ぶ。隠した列にも件数は出し、付箋をボタンへ落とせばその列に入る */
+    h('div', { class: 'colbar' }, h('span', { class: 'hint' }, '表示する列'),
+      cols.map(c => dropZone(h('button', { type: 'button', class: 'btn small', 'aria-pressed': String(!hiddenCols.has(c.key)),
+        title: hiddenCols.has(c.key) ? '押すと表示します。付箋をここへ落とすと、この列に入ります' : '押すと隠します',
+        onclick: () => toggleCol(c.key, keys) }, c.name, h('span', { class: 'c' }, by.get(c.key).length)), id => moveTo(id, c, T, W)))),
+    h('div', { class: 'board' }, cols.filter(c => !hiddenCols.has(c.key)).map(c => {
       const items = by.get(c.key);
       return dropZone(h('section', { class: 'col c-' + c.key, 'aria-label': c.name },
         h('h2', { class: 'colh' }, c.name, c.sub ? h('span', { class: 'sub' }, c.sub) : null, h('span', { class: 'c' }, items.length)),
@@ -553,10 +589,12 @@ function nameEdit(p) {
   const done = el => {
     if (ui.editProj !== p) return;
     ui.editProj = '';
-    Promise.resolve(cancel ? false : renameProj(p, el.value)).then(() => render(true));
+    /* 欄の外を押して閉じたときは、押し終わるまで描き直さない（押した先のボタンが空振りしないように） */
+    Promise.resolve(cancel ? false : renameProj(p, el.value)).then(() => render(!pressing));
   };
   return h('input', { class: 'field name pedit', type: 'text', value: p, maxLength: 60, 'aria-label': p + ' の新しい案件名',
-    onkeydown: e => { if (e.key === 'Enter') e.target.blur(); else if (e.key === 'Escape') { e.stopPropagation(); cancel = true; e.target.blur(); } },
+    /* Enter は preventDefault しておく。しないと、同じ Enter が直後に開く確認の窓の「キャンセル」を押してしまう */
+    onkeydown: e => { if (e.isComposing) return; if (e.key === 'Enter') { e.preventDefault(); e.target.blur(); } else if (e.key === 'Escape') { e.stopPropagation(); cancel = true; e.target.blur(); } },
     onblur: e => done(e.target) });
 }
 function viewPrefs() {
@@ -564,9 +602,9 @@ function viewPrefs() {
   const count = p => all().filter(t => t.project === p && t.status !== 'done').length, used = p => all().some(t => t.project === p);
   const add = e => {
     e.preventDefault();
-    const v = ui.newProj.trim().slice(0, 60);
+    const { name: v, color } = projName(ui.newProj);
     if (!v) return;
-    ui.newProj = ''; const c = ui.newColor || pcOf(v); ui.newColor = '';
+    ui.newProj = ''; const c = ui.newColor || color || pcOf(v); ui.newColor = '';
     setPc(v, c);
   };
   return [h('section', { class: 'sec' }, h('h2', {}, '案件 ― 鉛筆のボタンで名前を変えられます。色は案件名の左の ■ の色になります'),
@@ -684,6 +722,12 @@ addEventListener('pagehide', flushMemo);
 /* メモの行をタスクにし、その行をメモから消す。everything のときはメモを空にする */
 function importMd(items, everything) {
   if (!db || !items.length) return;
+  /* 候補を並べたあとでメモが書き換わっていることがある（別の画面やエディタから）。いまのメモで同じ行を探し直す */
+  if (!everything) {
+    const fresh = parseMd(ui.mdText, todayStr()), same = (f, it) => f.title === it.title && f.project === it.project;
+    items = items.map(it => fresh.find(f => f.src[0] === it.src[0] && same(f, it)) || fresh.find(f => same(f, it))).filter(Boolean);
+    if (!items.length) { toast('メモが書き換わっていたので、タスクにできませんでした。もう一度押してください', null); render(true); return; }
+  }
   const act = active();
   let rank = act.length ? act[act.length - 1].rank + 1 : 0;
   for (const it of items) {
@@ -767,7 +811,11 @@ function renderDetail(T, W) {
         t.due ? h('button', { type: 'button', class: 'btn small', onclick: () => upd(t.id, { due: null }) }, '期限なしにする') : null),
       h('div', { class: 'row' }, h('span', { class: 'lbl' }, '案件'),
         h('span', { class: 'chips' }, projects().slice(0, 10).map(p => h('button', { type: 'button', class: 'btn small', 'aria-pressed': String(t.project === p), onclick: () => save('project', t.project === p ? '' : p) }, p))),
-        h('input', { class: 'field', type: 'text', value: t.project, maxLength: 60, placeholder: '新しい案件名', 'aria-label': '案件', onchange: e => { const v = e.target.value.trim(); if (v && ui.newColor && !projects().includes(v)) { pcolors.set(v, ui.newColor); ui.newColor = ''; if (db && pcLoaded) savePc(); } save('project', v); } })),
+        h('input', { class: 'field', type: 'text', value: t.project, maxLength: 60, placeholder: '新しい案件名', 'aria-label': '案件', onchange: e => {
+            const { name: v, color } = projName(e.target.value), col = v && ui.newColor && !projects().includes(v) ? ui.newColor : color;
+            if (v && col && pcolors.get(v) !== col) { pcolors.set(v, col); ui.newColor = ''; if (db && pcLoaded) savePc(); }
+            save('project', v);
+          } })),
       h('div', { class: 'row' }, h('span', { class: 'lbl' }, '案件の色'),
         h('span', { class: 'chips' }, swatches(t.project ? pcOf(t.project) : ui.newColor, k => { if (t.project) setPc(t.project, k); else { ui.newColor = k; render(true); } })),
         t.project ? null : h('span', { class: 'hint' }, '色を選んでから新しい案件名を入れると、その色になります')),
@@ -796,7 +844,9 @@ addEventListener('keydown', e => { if (e.key === 'Escape' && ui.open && !/INPUT|
 let pressing = false, dragging = false;
 const settle = () => setTimeout(() => { if (dirty) render(); }, 0);
 addEventListener('pointerdown', () => { pressing = true; }, true);
-for (const n of ['pointerup', 'pointercancel', 'blur']) addEventListener(n, () => { pressing = false; settle(); }, true);
+for (const n of ['pointerup', 'pointercancel']) addEventListener(n, () => { pressing = false; settle(); }, true);
+/* blur は画面全体がフォーカスを失ったときだけ見る。入力欄の blur まで拾うと、押している途中で描き直してしまう */
+addEventListener('blur', e => { if (e.target === window) { pressing = false; settle(); } }, true);
 addEventListener('dragstart', () => { dragging = true; }, true);
 addEventListener('dragend', () => {
   dragging = pressing = false;
@@ -1045,9 +1095,12 @@ async function fileDb(dir) {
     }
   });
   /* 案件名が変わったら、todo.md の中での並び順と、見出しの下の自由な行も新しい名前へ移す */
+  /* 返り値は、並び順と自由な行を変える前へ戻す関数 */
   const renameProject = (from, to) => {
+    const prevOrder = order, prevLead = new Map(lead);
     order = [...new Set(order.map(x => x === from ? to : x))];
     if (lead.has(from)) { lead.set(to, [...(lead.get(to) || []), ...lead.get(from)]); lead.delete(from); }
+    return () => { order = prevOrder; lead = prevLead; };
   };
   return { doc, collection, renameProject };
 }
