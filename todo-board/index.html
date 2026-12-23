@@ -553,17 +553,24 @@ function mdDate(v, T) {
 /* 「# 名前」は案件、「- 」で始まる行はタスク（- [x] は完了済み）、それ以外はメモ */
 function parseMd(text, T) {
   const out = [];
-  let project = '', last = null;
+  let project = '', pcolor = '', last = null;
   for (const [idx, raw] of (text || '').split(/\r?\n/).entries()) {
     if (!raw.trim()) { last = null; continue; }
     const hd = raw.match(/^\s*#{1,6}\s+(.+?)\s*$/);
-    if (hd) { project = hd[1] === '案件なし' ? '' : hd[1].slice(0, 60); last = null; continue; }
+    if (hd) {
+      /* 見出しの後ろの「#blue」は案件名ではなく、案件の色 */
+      let name = hd[1];
+      const c = name.match(PCRE);
+      if (c) name = name.slice(0, c.index).trim();
+      project = name === '案件なし' ? '' : name.slice(0, 60); pcolor = c && project ? c[1] : ''; last = null;
+      continue;
+    }
     const m = raw.match(/^(\s*)([-*+]\s+|[・•]\s*|-(?![-\s])|\d+[.)]\s+)?(?:\[( |x|X)\]\s*)?(.*)$/);
     const indent = m[1].replace(/\t/g, '  ').length;
     let body = m[4].trim();
     if (!body) continue;
     if (!m[2] || indent >= 2) { if (last) { last.note = (last.note ? last.note + '\n' : '') + body.slice(0, 500); last.src.push(idx); } continue; }
-    const t = { title: '', project, due: null, later: false, today: false, note: '', status: m[3] && m[3] !== ' ' ? 'done' : 'open', src: [idx] };
+    const t = { title: '', project, pcolor, due: null, later: false, today: false, note: '', status: m[3] && m[3] !== ' ' ? 'done' : 'open', src: [idx] };
     body = body.replace(/(^|\s)(?:@|期限[:：]\s*)(\d{4}[-\/]\d{1,2}[-\/]\d{1,2}|\d{8}|\d{1,2}\/\d{1,2}|\d{4}|\d{1,2}|今日|明日|未定|1週間以上先|来週以降)(?=\s|$)/g, (_, sp, v) => {
       if (v === '1週間以上先' || v === '来週以降') t.later = true; else if (v !== '未定') t.due = mdDate(v, T);
       return sp;
@@ -614,10 +621,13 @@ function importMd(items, everything) {
   const act = active();
   let rank = act.length ? act[act.length - 1].rank + 1 : 0;
   for (const it of items) {
-    const ref = db.collection('tasks').doc(), { src, today, ...fields } = it;
+    const ref = db.collection('tasks').doc(), { src, today, pcolor, ...fields } = it;
     const body = { ...fields, rank: rank++, todayOn: today && it.status === 'open' ? todayStr() : null, labels: [], color: '', createdAt: Date.now(), doneAt: it.status === 'done' ? Date.now() : 0 };
     write(ref.id, () => ref.set(body));
   }
+  /* メモの見出しに色が書いてあれば、案件の色として覚える */
+  const tint = items.filter(it => it.project && it.pcolor && pcolors.get(it.project) !== it.pcolor);
+  if (tint.length && pcLoaded) { for (const it of tint) pcolors.set(it.project, it.pcolor); savePc(); }
   const drop = new Set(items.flatMap(it => it.src));
   const rest = everything ? '' : (ui.mdText || '').split(/\r?\n/).filter((_, i) => !drop.has(i)).join('\n');
   ui.mdText = rest.trim() ? rest : '';
