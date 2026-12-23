@@ -346,6 +346,21 @@ function setPc(name, color) {
   if (!db || !pcLoaded) { $('status').textContent = '設定を読み込んでいます。少し待ってからもう一度操作してください。'; return; }
   pcolors.set(name, color); savePc();
 }
+/* 案件名を変える。その案件のタスク（完了済みも）と色を、新しい名前に付け替える */
+function renameProj(from, raw) {
+  const to = raw.replace(/\s+/g, ' ').trim().slice(0, 60);
+  if (!to || to === from) return false;
+  if (to === '案件なし') { $('status').textContent = '「案件なし」という名前は使えません。'; return false; }
+  if (!db || !pcLoaded) { $('status').textContent = '設定を読み込んでいます。少し待ってからもう一度操作してください。'; return false; }
+  const list = all().filter(t => t.project === from), merged = projects().includes(to) || all().some(t => t.project === to);
+  if (db.renameProject) db.renameProject(from, to);
+  for (const t of list) upd(t.id, { project: to });
+  if (pcolors.has(from)) { if (!pcolors.has(to)) pcolors.set(to, pcolors.get(from)); pcolors.delete(from); }
+  else if (!pcolors.has(to)) pcolors.set(to, pcOf(from));
+  savePc();
+  toast(merged ? `「${from}」を「${to}」にまとめました（${list.length}件）` : `案件名を「${from}」から「${to}」に変えました（${list.length}件）`, null);
+  return true;
+}
 function placeAt(id, idx) {
   const l = active().filter(t => t.id !== id);
   idx = Math.max(0, Math.min(l.length, idx));
@@ -508,10 +523,13 @@ function viewPrefs() {
     ui.newProj = ''; const c = ui.newColor || pcOf(v); ui.newColor = '';
     setPc(v, c);
   };
-  return [h('section', { class: 'sec' }, h('h2', {}, '案件の色 ― 案件名の左の ■ の色になります'),
+  return [h('section', { class: 'sec' }, h('h2', {}, '案件 ― 名前は書き換えられます。色は案件名の左の ■ の色になります'),
     h('div', { class: 'panel' },
       names.length ? names.map(p => h('div', { class: 'prow' },
-        h('span', { class: 'name' }, projTag(p)),
+        h('span', { class: 'proj' }, h('i', { style: 'background:' + pcVar(p) })),
+        h('input', { class: 'field name', type: 'text', value: p, maxLength: 60, 'aria-label': p + ' の案件名', title: '書き換えて Enter で、この案件のタスクもまとめて変わります',
+          onkeydown: e => { if (e.key === 'Enter') e.target.blur(); else if (e.key === 'Escape') { e.target.value = p; e.target.blur(); } },
+          onchange: e => { if (!renameProj(p, e.target.value)) e.target.value = p; } }),
         h('span', { class: 'chips' }, swatches(pcOf(p), k => setPc(p, k))),
         h('span', { class: 'hint' }, `未完了 ${count(p)}件`),
         used(p) ? null : h('button', { type: 'button', class: 'btn small danger', onclick: () => { pcolors.delete(p); savePc(); } }, '削除')))
@@ -978,7 +996,12 @@ async function fileDb(dir) {
       subs.add(f); queueMicrotask(f);
     }
   });
-  return { doc, collection };
+  /* 案件名が変わったら、todo.md の中での並び順と、見出しの下の自由な行も新しい名前へ移す */
+  const renameProject = (from, to) => {
+    order = [...new Set(order.map(x => x === from ? to : x))];
+    if (lead.has(from)) { lead.set(to, [...(lead.get(to) || []), ...lead.get(from)]); lead.delete(from); }
+  };
+  return { doc, collection, renameProject };
 }
 /* 選んだフォルダを覚えておく（次に開いたとき、許可を押すだけで済むように） */
 function idb(op, val) {
