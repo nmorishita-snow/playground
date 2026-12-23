@@ -367,16 +367,24 @@ function renameProj(from, raw, sure) {
   const list = all().filter(t => t.project === from), merged = projects().includes(to) || all().some(t => t.project === to);
   /* 同じ名前の案件がすでにあるときは、まとめてよいか先に確かめる */
   if (merged && !sure) {
-    return ask(`「${to}」という案件はすでにあります。「${from}」のタスク ${list.length}件を「${to}」にまとめますか？`, 'まとめると、あとから元の2つには分けられません。', 'まとめる')
+    return ask(`「${to}」という案件はすでにあります。「${from}」のタスク ${list.length}件を「${to}」にまとめますか？`, 'まとめた直後だけ、下に出る通知の「元に戻す」で取り消せます。通知が消えたあとは、元の2つには分けられません。', 'まとめる')
       .then(ok => ok && renameProj(from, raw, true));
   }
-  if (db.renameProject) db.renameProject(from, to);
+  const hadFrom = pcolors.has(from), hadTo = pcolors.has(to), colFrom = pcolors.get(from), colTo = pcolors.get(to);
+  const back = db.renameProject ? db.renameProject(from, to) : null;
   for (const t of list) upd(t.id, { project: to });
   /* まとめるときは、まとめ先の色を残す */
   if (pcolors.has(from)) { if (!merged && !pcolors.has(to)) pcolors.set(to, pcolors.get(from)); pcolors.delete(from); }
   else if (!merged && !pcolors.has(to)) pcolors.set(to, pcOf(from));
   savePc();
-  toast(merged ? `「${from}」を「${to}」にまとめました（${list.length}件）` : `案件名を「${from}」から「${to}」に変えました（${list.length}件）`, null);
+  /* 元に戻す：動かしたタスクだけを元の案件へ戻し、2つの案件の色も元どおりにする */
+  toast(merged ? `「${from}」を「${to}」にまとめました（${list.length}件）` : `案件名を「${from}」から「${to}」に変えました（${list.length}件）`, () => {
+    if (back) back();
+    for (const t of list) { const now = tasks.get(t.id); if (now && now.project === to) upd(t.id, { project: from }); }
+    if (hadFrom) pcolors.set(from, colFrom); else pcolors.delete(from);
+    if (hadTo) pcolors.set(to, colTo); else pcolors.delete(to);
+    savePc();
+  });
   return true;
 }
 function placeAt(id, idx) {
@@ -556,7 +564,8 @@ function nameEdit(p) {
     Promise.resolve(cancel ? false : renameProj(p, el.value)).then(() => render(true));
   };
   return h('input', { class: 'field name pedit', type: 'text', value: p, maxLength: 60, 'aria-label': p + ' の新しい案件名',
-    onkeydown: e => { if (e.key === 'Enter') e.target.blur(); else if (e.key === 'Escape') { e.stopPropagation(); cancel = true; e.target.blur(); } },
+    /* Enter は preventDefault しておく。しないと、同じ Enter が直後に開く確認の窓の「キャンセル」を押してしまう */
+    onkeydown: e => { if (e.isComposing) return; if (e.key === 'Enter') { e.preventDefault(); e.target.blur(); } else if (e.key === 'Escape') { e.stopPropagation(); cancel = true; e.target.blur(); } },
     onblur: e => done(e.target) });
 }
 function viewPrefs() {
@@ -1045,9 +1054,12 @@ async function fileDb(dir) {
     }
   });
   /* 案件名が変わったら、todo.md の中での並び順と、見出しの下の自由な行も新しい名前へ移す */
+  /* 返り値は、並び順と自由な行を変える前へ戻す関数 */
   const renameProject = (from, to) => {
+    const prevOrder = order, prevLead = new Map(lead);
     order = [...new Set(order.map(x => x === from ? to : x))];
     if (lead.has(from)) { lead.set(to, [...(lead.get(to) || []), ...lead.get(from)]); lead.delete(from); }
+    return () => { order = prevOrder; lead = prevLead; };
   };
   return { doc, collection, renameProject };
 }
