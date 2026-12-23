@@ -51,6 +51,10 @@ html { overflow-y: scroll; scrollbar-gutter: stable; }
 #gate { position: fixed; inset: 0; z-index: 9; display: grid; place-items: center; padding: 16px; background: color-mix(in srgb, var(--paper) 90%, transparent); }
 #gate .panel { max-width: 540px; display: flex; flex-direction: column; gap: 12px; align-items: flex-start; }
 #gate h2, #gate p { margin: 0; }
+#ask { position: fixed; inset: 0; z-index: 8; display: grid; place-items: center; padding: 16px; background: color-mix(in srgb, var(--paper) 80%, transparent); }
+#ask .panel { max-width: 460px; gap: 16px; border: 2px solid var(--ink); }
+#ask p { margin: 0; overflow-wrap: anywhere; }
+#ask .chips { justify-content: flex-end; }
 body {
   background: var(--paper); color: var(--ink);
   font-family: var(--body); font-size: 15px; line-height: 1.6;
@@ -83,7 +87,15 @@ h1, h2 { margin: 0; text-wrap: balance; }
 .sw[aria-pressed="true"] { outline: 2px solid var(--ink); outline-offset: 2px; }
 .panel { background: var(--card); border: 1px solid var(--line); border-radius: 6px; padding: 14px; display: flex; flex-direction: column; gap: 12px; }
 .prow { display: flex; gap: 8px 14px; flex-wrap: wrap; align-items: center; }
-.prow .name { min-width: 160px; font-weight: 500; }
+/* 名前の欄は幅を固定して、どの行でも色の並びが同じ位置から始まるようにする */
+.prow .name { flex: 0 0 240px; width: 240px; min-width: 0; font-weight: 500; }
+.prow span.name { display: inline-flex; align-items: center; gap: 8px; overflow-wrap: anywhere; }
+.prow span.name .proj { min-width: 0; }
+.prow span.name .proj i, .prow span.name .pen { flex: none; }
+/* 鉛筆は名前の欄の右端に寄せて、どの行でも同じ位置に置く */
+.pen { margin-left: auto; display: inline-flex; align-items: center; border: 1px solid transparent; background: none; border-radius: 4px; padding: 5px; color: var(--muted); }
+.pen svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; display: block; }
+.pen:hover { border-color: var(--accent); color: var(--ink); }
 .chips { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
 #status { position: fixed; top: 8px; left: 50%; transform: translateX(-50%); z-index: 6; max-width: calc(100% - 32px); font-size: 13px; color: var(--over); background: var(--over-bg); border-radius: 4px; padding: 6px 12px; }
 #status:empty { display: none; }
@@ -260,7 +272,7 @@ let db = null, loaded = false, stale = false;
 /* 保存先：cloud = claude.ai、file = フォルダの Markdown、local = ブラウザの中 */
 let store = 'cloud', storeName = '';
 const tasks = new Map();
-const ui = { open: '', mdText: '', newColor: '', newProj: '' };
+const ui = { open: '', mdText: '', newColor: '', newProj: '', editProj: '' };
 /* 案件の色：設定していない案件は名前から自動で決まる */
 const PC = ['red', 'orange', 'yellow', 'green', 'teal', 'blue', 'purple', 'pink', 'gray'];
 const PCN = { red: '赤', orange: '橙', yellow: '黄', green: '緑', teal: '青緑', blue: '青', purple: '紫', pink: '桃', gray: '灰' };
@@ -347,16 +359,22 @@ function setPc(name, color) {
   pcolors.set(name, color); savePc();
 }
 /* 案件名を変える。その案件のタスク（完了済みも）と色を、新しい名前に付け替える */
-function renameProj(from, raw) {
+function renameProj(from, raw, sure) {
   const to = raw.replace(/\s+/g, ' ').trim().slice(0, 60);
   if (!to || to === from) return false;
   if (to === '案件なし') { $('status').textContent = '「案件なし」という名前は使えません。'; return false; }
   if (!db || !pcLoaded) { $('status').textContent = '設定を読み込んでいます。少し待ってからもう一度操作してください。'; return false; }
   const list = all().filter(t => t.project === from), merged = projects().includes(to) || all().some(t => t.project === to);
+  /* 同じ名前の案件がすでにあるときは、まとめてよいか先に確かめる */
+  if (merged && !sure) {
+    return ask(`「${to}」という案件はすでにあります。「${from}」のタスク ${list.length}件を「${to}」にまとめますか？`, 'まとめると、あとから元の2つには分けられません。', 'まとめる')
+      .then(ok => ok && renameProj(from, raw, true));
+  }
   if (db.renameProject) db.renameProject(from, to);
   for (const t of list) upd(t.id, { project: to });
-  if (pcolors.has(from)) { if (!pcolors.has(to)) pcolors.set(to, pcolors.get(from)); pcolors.delete(from); }
-  else if (!pcolors.has(to)) pcolors.set(to, pcOf(from));
+  /* まとめるときは、まとめ先の色を残す */
+  if (pcolors.has(from)) { if (!merged && !pcolors.has(to)) pcolors.set(to, pcolors.get(from)); pcolors.delete(from); }
+  else if (!merged && !pcolors.has(to)) pcolors.set(to, pcOf(from));
   savePc();
   toast(merged ? `「${from}」を「${to}」にまとめました（${list.length}件）` : `案件名を「${from}」から「${to}」に変えました（${list.length}件）`, null);
   return true;
@@ -389,6 +407,21 @@ function remove(t) {
   const { id, ...data } = t;
   write(id, () => db.doc('tasks/' + id).delete());
   toast(`「${t.title}」を削除しました`, () => write(id, () => db.doc('tasks/' + id).set(data)));
+}
+/* 確認の窓。「はい」にあたるボタンで true、キャンセル・Esc・外側を押すと false */
+function ask(msg, sub, okLabel) {
+  return new Promise(resolve => {
+    const prev = document.activeElement;
+    const close = v => { removeEventListener('keydown', onKey, true); box.remove(); if (prev && prev.isConnected) prev.focus(); resolve(v); };
+    const onKey = e => { if (e.key === 'Escape') { e.stopPropagation(); close(false); } };
+    const cancel = h('button', { type: 'button', class: 'btn', onclick: () => close(false) }, 'キャンセル');
+    const box = h('div', { id: 'ask', role: 'dialog', 'aria-modal': 'true', 'aria-label': '確認', onclick: e => { if (e.target === box) close(false); } },
+      h('div', { class: 'panel' }, h('p', {}, msg), sub ? h('p', { class: 'hint' }, sub) : null,
+        h('div', { class: 'chips' }, cancel, h('button', { type: 'button', class: 'btn primary', onclick: () => close(true) }, okLabel))));
+    addEventListener('keydown', onKey, true);
+    document.body.append(box);
+    cancel.focus();
+  });
 }
 let toastTimer = 0, toastUndo = null;
 function toast(msg, undo) {
@@ -513,6 +546,19 @@ function viewDone() {
   ];
 }
 
+const PEN = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M17 3a2.83 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5z"/><path d="M15 5l4 4"/></svg>';
+/* 案件名の入力欄（鉛筆を押したときだけ出る）。Enter か欄の外で確定、Esc でやめる */
+function nameEdit(p) {
+  let cancel = false;
+  const done = el => {
+    if (ui.editProj !== p) return;
+    ui.editProj = '';
+    Promise.resolve(cancel ? false : renameProj(p, el.value)).then(() => render(true));
+  };
+  return h('input', { class: 'field name pedit', type: 'text', value: p, maxLength: 60, 'aria-label': p + ' の新しい案件名',
+    onkeydown: e => { if (e.key === 'Enter') e.target.blur(); else if (e.key === 'Escape') { e.stopPropagation(); cancel = true; e.target.blur(); } },
+    onblur: e => done(e.target) });
+}
 function viewPrefs() {
   const names = [...new Set([...projects(), ...all().map(t => t.project).filter(Boolean)])].sort((a, b) => a.localeCompare(b, 'ja'));
   const count = p => all().filter(t => t.project === p && t.status !== 'done').length, used = p => all().some(t => t.project === p);
@@ -523,13 +569,15 @@ function viewPrefs() {
     ui.newProj = ''; const c = ui.newColor || pcOf(v); ui.newColor = '';
     setPc(v, c);
   };
-  return [h('section', { class: 'sec' }, h('h2', {}, '案件 ― 名前は書き換えられます。色は案件名の左の ■ の色になります'),
+  return [h('section', { class: 'sec' }, h('h2', {}, '案件 ― 鉛筆のボタンで名前を変えられます。色は案件名の左の ■ の色になります'),
     h('div', { class: 'panel' },
       names.length ? names.map(p => h('div', { class: 'prow' },
-        h('span', { class: 'proj' }, h('i', { style: 'background:' + pcVar(p) })),
-        h('input', { class: 'field name', type: 'text', value: p, maxLength: 60, 'aria-label': p + ' の案件名', title: '書き換えて Enter で、この案件のタスクもまとめて変わります',
-          onkeydown: e => { if (e.key === 'Enter') e.target.blur(); else if (e.key === 'Escape') { e.target.value = p; e.target.blur(); } },
-          onchange: e => { if (!renameProj(p, e.target.value)) e.target.value = p; } }),
+        ui.editProj === p ? nameEdit(p) : h('span', { class: 'name' }, projTag(p),
+          h('button', { type: 'button', class: 'pen', 'aria-label': p + ' の案件名を変える', title: '案件名を変える', onclick: () => {
+            ui.editProj = p; render(true);
+            const el = $('view').querySelector('input.pedit');
+            if (el) { el.focus(); el.select(); }
+          }, innerHTML: PEN })),
         h('span', { class: 'chips' }, swatches(pcOf(p), k => setPc(p, k))),
         h('span', { class: 'hint' }, `未完了 ${count(p)}件`),
         used(p) ? null : h('button', { type: 'button', class: 'btn small danger', onclick: () => { pcolors.delete(p); savePc(); } }, '削除')))
